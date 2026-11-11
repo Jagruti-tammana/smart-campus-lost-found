@@ -1,0 +1,17 @@
+.tools/
+.m2/
+target/
+.data/
+data/
+*.mv.db
+*.trace.db
+.env
+.env.*
+!.env.example
+*.log
+.idea/
+.vscode/
+*.iml
+.project.json
+.strawberryignore
+docs/presentation*
