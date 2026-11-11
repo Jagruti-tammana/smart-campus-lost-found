@@ -1,0 +1,9 @@
+.tools
+.m2
+target
+.data
+data
+.git
+.env
+docs
+*.zip
