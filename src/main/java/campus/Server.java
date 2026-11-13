@@ -22,8 +22,10 @@ public final class Server implements AutoCloseable {
             appUrl=origin(appUrl);
             if((adminEmail==null)!=(adminPassword==null)) throw new IllegalArgumentException("Set both ADMIN_EMAIL and ADMIN_PASSWORD");
         }
-        public static Config fromEnvironment() {
-            Map<String,String> e=System.getenv(); String mode=e.getOrDefault("APP_MODE","production");
+        public static Config fromEnvironment() { return fromEnvironment(System.getenv()); }
+        // Explicit input keeps environment precedence testable without changing process-global variables.
+        static Config fromEnvironment(Map<String,String> e) {
+            String mode=e.getOrDefault("APP_MODE","production");
             if(!Set.of("production","demo").contains(mode)) throw new IllegalArgumentException("APP_MODE must be production or demo");
             String url=e.get("JDBC_URL");
             if(mode.equals("demo")) {
@@ -31,8 +33,14 @@ public final class Server implements AutoCloseable {
                 if(path.contains(";") || path.isBlank()) throw new IllegalArgumentException("Invalid DEMO_DB_PATH");
                 url="jdbc:h2:file:"+path.replace('\\','/')+";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
             } else if(url==null || !url.startsWith("jdbc:mysql:")) throw new IllegalArgumentException("Production requires a MySQL JDBC_URL; use APP_MODE=demo explicitly for local H2");
+            String appUrl=e.get("APP_URL");
+            if(appUrl==null) {
+                String renderUrl=e.get("RENDER_EXTERNAL_URL");
+                appUrl=(renderUrl==null || renderUrl.isBlank())?"http://localhost:8080":renderUrl;
+            }
+            // Config validates/canonicalizes the selected origin. An invalid explicit override fails closed.
             return new Config(e.getOrDefault("BIND_HOST","0.0.0.0"),Integer.parseInt(e.getOrDefault("PORT","8080")),
-                e.getOrDefault("APP_URL","http://localhost:8080"),url,e.getOrDefault("JDBC_USER",mode.equals("demo")?"sa":""),
+                appUrl,url,e.getOrDefault("JDBC_USER",mode.equals("demo")?"sa":""),
                 e.getOrDefault("JDBC_PASSWORD",""),e.get("ADMIN_EMAIL"),e.get("ADMIN_PASSWORD"));
         }
     }
@@ -161,14 +169,19 @@ public final class Server implements AutoCloseable {
         if(path.startsWith("/api/admin/")) { if(!me.admin()) throw error(403,"Administrator access required"); admin(x,c,me,path); return; }
         throw error(404,"API endpoint not found");
     }
-    private void rateLimit(HttpExchange x) {
-        if(!rateLimiter.allowAuthentication(x.getRemoteAddress().getAddress().getHostAddress())) {
+    private void rateLimitRemote(HttpExchange x) {
+        // Trust the TCP socket peer only, never arbitrary X-Forwarded-For/Forwarded headers.
+        requireAuthBudget(x,rateLimiter.allowRemoteAddress(x.getRemoteAddress().getAddress().getHostAddress()));
+    }
+    private void requireAuthBudget(HttpExchange x,boolean allowed) {
+        if(!allowed) {
             x.getResponseHeaders().set("Retry-After","600"); throw error(429,"Too many authentication attempts; try again later");
         }
     }
     private void register(HttpExchange x,Connection c) throws Exception {
-        rateLimit(x); JsonObject b=body(x); fields(b,"name","email","password");
+        rateLimitRemote(x); JsonObject b=body(x); fields(b,"name","email","password");
         String name=text(b,"name",1,80), email=email(text(b,"email",3,254)), password=password(b);
+        requireAuthBudget(x,rateLimiter.allowAccount(email));
         if(count(c,"SELECT COUNT(*) FROM users WHERE email=?",email)>0) throw error(409,"An account with this email already exists");
         long id;
         try { id=insert(c,"INSERT INTO users(name,email,password_hash,role,disabled) VALUES(?,?,?,'USER',FALSE)",name,email,Security.hashPassword(password)); }
@@ -176,7 +189,8 @@ public final class Server implements AutoCloseable {
         session(x,c,new Identity(id,name,email,"USER",false,"",false),201);
     }
     private void login(HttpExchange x,Connection c) throws Exception {
-        rateLimit(x); JsonObject b=body(x); fields(b,"email","password"); String email=email(text(b,"email",3,254)), password=password(b);
+        rateLimitRemote(x); JsonObject b=body(x); fields(b,"email","password"); String email=email(text(b,"email",3,254)), password=password(b);
+        requireAuthBudget(x,rateLimiter.allowAccount(email));
         try(PreparedStatement s=prepare(c,"SELECT * FROM users WHERE email=?",email);ResultSet r=s.executeQuery()) {
             if(!r.next()) { Security.verifyPassword(password,DUMMY_HASH); throw error(401,"Invalid email or password"); }
             if(!Security.verifyPassword(password,r.getString("password_hash"))) throw error(401,"Invalid email or password");
