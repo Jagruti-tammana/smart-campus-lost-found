@@ -209,6 +209,34 @@ class ServerIntegrationTest {
         try(Connection c=server.database().connect();PreparedStatement s=c.prepareStatement("UPDATE sessions SET expires_at=0 WHERE token_hash=?")) {s.setString(1,Security.digest(alice));s.executeUpdate();}
         assertEquals(401,call("GET","/api/auth/me",alice,null).status);
     }
+    @Test void manyDistinctUsersCanLogInBehindOneSocketAddressBeyondTwentyTotal() throws Exception {
+        // Every request uses this same local socket address; no forwarding headers or fake IPs.
+        for(int i=0;i<24;i++) {
+            String email="shared-proxy-"+i+"@campus.test";
+            register("Shared proxy student "+i,email);
+            Reply loggedIn=login(email);
+            assertEquals(200,call("GET","/api/auth/me",loggedIn.token(),null).status);
+        }
+    }
+    @Test void wrongPasswordThrottleIsAccountSpecificNormalizedAndDoesNotRevealExistence() throws Exception {
+        // Alice registration consumed one account attempt. Give the absent account one too.
+        String missing="absent@campus.test";
+        Map<String,String> wrong=Map.of("email",missing,"password","Incorrect-password");
+        Reply missingFirst=call("POST","/api/auth/login",null,wrong);assertEquals(401,missingFirst.status);
+        for(int i=1;i<Security.RateLimiter.ACCOUNT_ATTEMPTS;i++) {
+            Map<String,String> headers=Map.of("X-Forwarded-For","192.0.2."+i,"Forwarded","for=198.51.100."+i);
+            Reply existing=call("POST","/api/auth/login",null,Map.of("email",i%2==0?" ALICE@CAMPUS.TEST ":"alice@campus.test","password","Incorrect-password"),headers);
+            Reply absent=call("POST","/api/auth/login",null,wrong,headers);
+            assertEquals(401,existing.status);assertEquals(existing.status,absent.status);assertEquals(existing.json,absent.json);
+        }
+        Reply existingBlocked=call("POST","/api/auth/login",null,Map.of("email","Alice@Campus.Test","password",PASSWORD));
+        Reply absentBlocked=call("POST","/api/auth/login",null,wrong);
+        assertEquals(429,existingBlocked.status);assertEquals(existingBlocked.status,absentBlocked.status);
+        assertEquals(existingBlocked.json,absentBlocked.json);
+        assertEquals(existingBlocked.headers.firstValue("Retry-After"),absentBlocked.headers.firstValue("Retry-After"));
+        assertEquals(200,login("bob@campus.test").status);
+        assertEquals(200,call("GET","/api/auth/me",alice,null).status);
+    }
     @Test void healthStorageModeAndRateLimits() throws Exception {
         Reply health=call("GET","/api/health",null,null);assertEquals(200,health.status);assertEquals("demo-h2",health.json.get("storage").getAsString());
         Reply last=null;for(int i=0;i<21;i++) last=call("POST","/api/auth/login",null,Map.of("email","unknown@campus.test","password",PASSWORD));
