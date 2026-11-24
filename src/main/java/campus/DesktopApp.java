@@ -38,7 +38,7 @@ public final class DesktopApp {
     private static final Color MUTED = new Color(80, 96, 114);
     private static final String[] CATEGORIES = {"Electronics", "ID Cards", "Books", "Keys", "Bags", "Wallets", "Clothing", "Other"};
     private static final Gson GSON = new Gson();
-    private final JFrame frame = new JFrame("Campus Connect | Lost & Found");
+    private final JFrame frame = new JFrame("Campus Loop | Lost & Found");
     private final JPanel root = new JPanel(new BorderLayout());
     private final JLabel feedback = new JLabel("Ready. Connect to your campus server to begin.");
     private final JProgressBar progress = new JProgressBar();
@@ -48,6 +48,8 @@ public final class DesktopApp {
     private String token;
     private JsonObject user;
     private int sessionVersion;
+    private int detailVersion;
+    private int statsVersion;
     private int activeRequests;
     private JTabbedPane tabs;
     private ReportList browse;
@@ -56,7 +58,8 @@ public final class DesktopApp {
     private ClaimsPanel claims;
     private UsersPanel users;
     private AuditPanel audit;
-    private final JLabel[] statValues = new JLabel[5];
+    private static final String[] STAT_KEYS = {"open", "claimed", "returned", "legacyResolved", "resolved", "myReports", "myClaims", "pending"};
+    private final JLabel[] statValues = new JLabel[STAT_KEYS.length];
 
     public static void main(String[] args) {
         if (GraphicsEnvironment.isHeadless()) {
@@ -109,7 +112,7 @@ public final class DesktopApp {
         JPanel banner = new JPanel(new BorderLayout(8, 8));
         banner.setBackground(NAVY);
         banner.setBorder(new EmptyBorder(28, 30, 28, 30));
-        JLabel title = new JLabel("Campus Connect");
+        JLabel title = new JLabel("Campus Loop");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 30));
         title.setForeground(Color.WHITE);
         JLabel subtitle = new JLabel("Lost something? Found something? Bring it back to its owner.");
@@ -220,7 +223,7 @@ public final class DesktopApp {
         JPanel header = new JPanel(new BorderLayout(16, 0));
         header.setBorder(new EmptyBorder(18, 22, 18, 22));
         header.setBackground(NAVY);
-        JLabel title = new JLabel("Campus Connect  /  Lost & Found");
+        JLabel title = new JLabel("Campus Loop  /  Lost & Found");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 21));
         title.setForeground(Color.WHITE);
         JPanel account = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
@@ -274,8 +277,8 @@ public final class DesktopApp {
         panel.add(intro, BorderLayout.NORTH);
         JPanel content = new JPanel();
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
-        JPanel cards = new JPanel(new GridLayout(1, 5, 12, 0));
-        String[] titles = {"Open reports", "Resolved", "My reports", "My claims", isAdmin() ? "Pending review" : "My pending review"};
+        JPanel cards = new JPanel(new GridLayout(2, 4, 12, 10));
+        String[] titles = {"Open reports", "Claimed · awaiting handover", "Returned / recovered", "Resolved · legacy", "Completed · returned + legacy", "My reports", "My claims", isAdmin() ? "Pending review" : "My pending review"};
         for (int i = 0; i < titles.length; i++) {
             JPanel card = new JPanel(new BorderLayout(0, 10));
             card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(219, 228, 236)), new EmptyBorder(18, 16, 18, 16)));
@@ -287,10 +290,10 @@ public final class DesktopApp {
             card.add(statValues[i], BorderLayout.CENTER);
             cards.add(card);
         }
-        cards.setMaximumSize(new Dimension(Integer.MAX_VALUE, 110));
+        cards.setMaximumSize(new Dimension(Integer.MAX_VALUE, 230));
         content.add(cards);
         content.add(Box.createVerticalStrut(24));
-        JTextArea guidance = readOnly("1  Browse open reports using keyword, category, and lost/found filters.\n\n2  Submit a report with a helpful description, date, and location. Reports start as PENDING until an administrator reviews them.\n\n3  Open one of your reports to see opposite-kind match suggestions. These are deterministic similarity suggestions, not proof of ownership.\n\n4  If an item is yours, submit private evidence from its detail view. Only the report owner or an administrator can approve a claim.\n\n5  Check Private claims for your submissions and requests on your reports. Approval resolves the report and rejects competing pending claims.");
+        JTextArea guidance = readOnly("1  Browse open reports using keyword, category, and lost/found filters.\n\n2  Submit a report with a helpful description, date, and location. Reports start as Pending review until an administrator reviews them.\n\n3  Open one of your reports to see opposite-kind match suggestions. These are deterministic similarity suggestions, not proof of ownership.\n\n4  If an item is yours, submit private evidence from its detail view. Only the report owner or an administrator can approve a claim, and nobody may approve their own claim.\n\n5  Check Private claims for your submissions and requests on your reports. Approval marks ownership as claimed and rejects competing pending claims; it does not confirm handover. After the item is actually returned or recovered, the owner, administrator, or approved claimant must explicitly confirm it. Legacy resolved records do not prove handover.");
         guidance.setFont(guidance.getFont().deriveFont(15f));
         guidance.setAlignmentX(Component.LEFT_ALIGNMENT);
         content.add(guidance);
@@ -302,9 +305,10 @@ public final class DesktopApp {
     }
 
     private void refreshStats() {
+        int invocation = ++statsVersion;
         request("GET", "/api/stats", null, data -> {
-            String[] keys = {"open", "resolved", "myReports", "myClaims", "pending"};
-            for (int i = 0; i < keys.length; i++) statValues[i].setText(text(data, keys[i]));
+            if (invocation != statsVersion) return;
+            for (int i = 0; i < STAT_KEYS.length; i++) statValues[i].setText(text(data, STAT_KEYS[i]));
             notice("Overview updated.");
         });
     }
@@ -349,8 +353,8 @@ public final class DesktopApp {
             request("POST", "/api/reports", body, data -> {
                 JsonObject report = data.getAsJsonObject("report");
                 title.setText(""); description.setText(""); location.setText(""); date.setText(LocalDate.now().toString());
-                notice("Report #" + text(report, "id") + " created. Status: " + text(report, "status") + ".");
-                JOptionPane.showMessageDialog(frame, "Your report was saved with status " + text(report, "status") + ".\nYou can find it in My reports & matches.", "Report submitted", JOptionPane.INFORMATION_MESSAGE);
+                notice("Report #" + text(report, "id") + " created. Status: " + reportStatusLabel(text(report, "status")) + ".");
+                JOptionPane.showMessageDialog(frame, "Your report was saved with status " + reportStatusLabel(text(report, "status")) + ".\nYou can find it in My reports & matches.", "Report submitted", JOptionPane.INFORMATION_MESSAGE);
                 tabs.setSelectedComponent(own);
             }, submit);
         });
@@ -380,9 +384,8 @@ public final class DesktopApp {
             super(new BorderLayout(10, 10));
             this.mine = mine; this.admin = admin;
             setBorder(new EmptyBorder(16, 16, 16, 16));
-            status = new JComboBox<>(mine || isAdmin()
-                    ? new String[]{"All statuses", "PENDING", "OPEN", "RESOLVED", "REJECTED"}
-                    : new String[]{"OPEN", "RESOLVED"});
+            status = new JComboBox<>(reportStatusOptions(mine || admin));
+            status.setRenderer(statusRenderer(false));
             if (admin) status.setSelectedItem("PENDING");
             else if (!mine) status.setSelectedItem("OPEN");
             JPanel filters = new JPanel(new GridBagLayout());
@@ -391,7 +394,7 @@ public final class DesktopApp {
             c.gridx = 0; c.weightx = 1; filters.add(query, c);
             c.weightx = 0; c.gridx++; filters.add(category, c);
             c.gridx++; filters.add(kind, c); c.gridx++; filters.add(status, c); c.gridx++; filters.add(search, c);
-            JLabel hint = new JLabel(admin ? "Pending reports require review. Open a report to approve or reject it." : mine ? "All your statuses are included. Open a report for details, resolution, and match suggestions." : "Browse reviewed reports. Open a report to submit a private claim.");
+            JLabel hint = new JLabel(admin ? "Pending reports require review. Open a report to approve or reject it." : mine ? "All your statuses are included. Open a report for details, confirmed return/recovery, and match suggestions." : "Browse reviewed reports. No open items? Try other statuses; your pending reports appear in My reports & matches.");
             c.gridx = 0; c.gridy = 1; c.gridwidth = 5; filters.add(hint, c);
             add(filters, BorderLayout.NORTH);
             add(new JScrollPane(table), BorderLayout.CENTER);
@@ -423,7 +426,7 @@ public final class DesktopApp {
             int invocation = ++serial;
             String chosenStatus = selected(status);
             // The admin endpoint distinguishes an explicit empty status (all) from its PENDING default.
-            boolean useAdminEndpoint = admin || (isAdmin() && !mine && "All statuses".equals(chosenStatus));
+            boolean useAdminEndpoint = admin;
             String path = useAdminEndpoint ? "/api/admin/reports?" : "/api/reports?";
             path += "limit=50&offset=" + offset;
             if (mine) path += "&mine=true";
@@ -431,7 +434,7 @@ public final class DesktopApp {
             if (category.getSelectedIndex() > 0) path += "&category=" + encode(selected(category));
             if (kind.getSelectedIndex() > 0) path += "&kind=" + encode(selected(kind));
             if (!"All statuses".equals(chosenStatus)) path += "&status=" + encode(chosenStatus);
-            else if (useAdminEndpoint) path += "&status=";
+            else path += "&status=";
             final int pageOffset = offset;
             previous.setEnabled(false); next.setEnabled(false);
             request("GET", path, null, data -> {
@@ -439,7 +442,7 @@ public final class DesktopApp {
                 rows.clear(); model.setRowCount(0);
                 for (JsonElement element : array(data, "reports")) {
                     JsonObject report = element.getAsJsonObject(); rows.add(report);
-                    model.addRow(new Object[]{number(report, "id"), text(report, "kind"), text(report, "title"), text(report, "category"), text(report, "location"), text(report, "eventDate"), text(report, "status"), text(report, "ownerName")});
+                    model.addRow(new Object[]{number(report, "id"), text(report, "kind"), text(report, "title"), text(report, "category"), text(report, "location"), text(report, "eventDate"), reportStatusLabel(text(report, "status")), text(report, "ownerName")});
                 }
                 long total = number(data, "total");
                 pageInfo.setText(rows.isEmpty() ? "No reports found · " + total + " total" : (pageOffset + 1) + "–" + (pageOffset + rows.size()) + " of " + total);
@@ -451,7 +454,10 @@ public final class DesktopApp {
     }
 
     private void loadDetail(long id) {
-        request("GET", "/api/reports/" + id, null, data -> showDetail(data.getAsJsonObject("report")));
+        int invocation = ++detailVersion;
+        request("GET", "/api/reports/" + id, null, data -> {
+            if (invocation == detailVersion) showDetail(data.getAsJsonObject("report"));
+        });
     }
 
     private void showDetail(JsonObject report) {
@@ -460,7 +466,7 @@ public final class DesktopApp {
         JDialog dialog = new JDialog(frame, "Report #" + id, false);
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel panel = padded(new BorderLayout(12, 12));
-        JTextArea detail = readOnly("REPORT #" + id + "   •   " + text(report, "kind") + "   •   " + text(report, "status") +
+        JTextArea detail = readOnly("REPORT #" + id + "   •   " + text(report, "kind") + "   •   " + reportStatusLabel(text(report, "status")) +
                 "\n\n" + text(report, "title") + "\n\nCategory: " + text(report, "category") + "\nLocation: " + text(report, "location") +
                 "\nEvent date: " + text(report, "eventDate") + "\nPosted by: " + text(report, "ownerName") +
                 "\nCreated: " + text(report, "createdAt") + "\nUpdated: " + text(report, "updatedAt") + "\n\n" + text(report, "description"));
@@ -474,23 +480,17 @@ public final class DesktopApp {
             matches.addActionListener(e -> request("GET", "/api/reports/" + id + "/matches", null,
                     data -> showMatches(id, array(data, "reports")), matches));
             actions.add(matches);
-            if ("OPEN".equals(text(report, "status"))) {
-                JButton resolve = new JButton("Mark resolved");
-                resolve.addActionListener(e -> {
-                    if (!confirm("Mark report #" + id + " as resolved?", dialog)) return;
-                    JsonObject body = statusBody("RESOLVED");
-                    request("PATCH", "/api/reports/" + id, body, data -> {
-                        dialog.dispose(); refreshLists(); notice("Report marked resolved.");
-                    }, resolve);
-                });
-                actions.add(resolve);
+            if (canReturn(text(report, "status"), owner, isAdmin(), false)) {
+                JButton returned = new JButton("Mark returned / recovered");
+                returned.addActionListener(e -> confirmReturn(id, dialog));
+                actions.add(returned);
             }
         }
         if (isAdmin() && "PENDING".equals(text(report, "status"))) {
             JButton approve = primary("Publish report");
             JButton reject = new JButton("Reject report");
-            approve.addActionListener(e -> moderate(id, "OPEN", dialog, approve));
-            reject.addActionListener(e -> moderate(id, "REJECTED", dialog, reject));
+            approve.addActionListener(e -> moderate(id, "OPEN", dialog));
+            reject.addActionListener(e -> moderate(id, "REJECTED", dialog));
             actions.add(approve); actions.add(reject);
         }
         bottom.add(actions);
@@ -509,10 +509,9 @@ public final class DesktopApp {
                 JsonObject body = new JsonObject();
                 body.addProperty("evidence", evidence.getText().trim());
                 body.addProperty("message", message.getText().trim());
-                request("POST", "/api/reports/" + id + "/claims", body, data -> {
-                    dialog.dispose(); notice("Private claim submitted. Status: " + text(data.getAsJsonObject("claim"), "status") + ".");
-                    claims.refresh(); refreshStats();
-                }, send);
+                requestWithConflict("POST", "/api/reports/" + id + "/claims", body, data -> {
+                    invalidateDetailsAndRefresh(); notice("Private claim submitted. Status: " + claimStatusLabel(text(data.getAsJsonObject("claim"), "status")) + ".");
+                }, this::invalidateDetailsAndRefresh, dialogButtons(dialog.getContentPane()));
             });
             bottom.add(claim);
         }
@@ -526,11 +525,9 @@ public final class DesktopApp {
         dialog.setVisible(true);
     }
 
-    private void moderate(long id, String status, JDialog dialog, JButton button) {
+    private void moderate(long id, String status, JDialog dialog) {
         if (!confirm(("OPEN".equals(status) ? "Publish" : "Reject") + " report #" + id + "?", dialog)) return;
-        request("PATCH", "/api/admin/reports/" + id, statusBody(status), data -> {
-            dialog.dispose(); refreshLists(); notice("Report moderation saved: " + text(data.getAsJsonObject("report"), "status") + ".");
-        }, button);
+        mutate(dialog, "/api/admin/reports/" + id, statusBody(status), "Report moderation saved: " + reportStatusLabel(status) + ".");
     }
 
     private void showMatches(long source, JsonArray matches) {
@@ -554,7 +551,7 @@ public final class DesktopApp {
     }
 
     private final class ClaimsPanel extends JPanel implements Refreshable {
-        private final DefaultTableModel model = model("ID", "Report", "Claimant", "Relation", "Status", "Created");
+        private final DefaultTableModel model = model("ID", "Report", "Claimant", "Relation", "Claim status", "Report status", "Created");
         private final JTable table = table(model);
         private final List<JsonObject> rows = new ArrayList<>();
         private final JLabel summary = new JLabel("Refresh to load your private claims.");
@@ -565,6 +562,7 @@ public final class DesktopApp {
             JTextField search = field("", "Search the loaded claims");
             JComboBox<String> relation = new JComboBox<>(isAdmin() ? new String[]{"All visible claims", "On my reports", "My submissions"} : new String[]{"All my claims", "On my reports", "My submissions"});
             JComboBox<String> state = new JComboBox<>(new String[]{"All statuses", "PENDING", "APPROVED", "REJECTED"});
+            state.setRenderer(statusRenderer(true));
             JPanel top = new JPanel(new BorderLayout(8, 8));
             top.add(search, BorderLayout.CENTER);
             JPanel options = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0)); options.add(relation); options.add(state); options.add(refresh); top.add(options, BorderLayout.EAST);
@@ -575,7 +573,7 @@ public final class DesktopApp {
                 if (modelRow < 0 || modelRow >= rows.size()) return false;
                 JsonObject item = rows.get(modelRow);
                 boolean related = relation.getSelectedIndex() == 0 || (relation.getSelectedIndex() == 1 ? number(item, "reportOwnerId") == number(user, "id") : number(item, "claimantId") == number(user, "id"));
-                return related && (state.getSelectedIndex() == 0 || selected(state).equals(text(item, "status")));
+                return related && (claimMatchesStatus(item, selected(state)));
             });
             onChange(search, filter); relation.addActionListener(e -> filter.run()); state.addActionListener(e -> filter.run());
             JButton open = primary("Open selected claim");
@@ -598,7 +596,7 @@ public final class DesktopApp {
                 for (JsonElement element : array(data, "claims")) {
                     JsonObject claim = element.getAsJsonObject(); rows.add(claim);
                     String relation = number(claim, "reportOwnerId") == number(user, "id") ? "On my report" : number(claim, "claimantId") == number(user, "id") ? "My submission" : "Admin review";
-                    model.addRow(new Object[]{number(claim, "id"), text(claim, "reportTitle"), text(claim, "claimantName"), relation, text(claim, "status"), text(claim, "createdAt")});
+                    model.addRow(new Object[]{number(claim, "id"), text(claim, "reportTitle"), text(claim, "claimantName"), relation, claimStatusLabel(text(claim, "status")), reportStatusLabel(text(claim, "reportStatus")), text(claim, "createdAt")});
                 }
                 sorter.setRowFilter(old);
                 summary.setText(rows.isEmpty() ? "No visible claims yet." : rows.size() + " visible private claim(s) · filters apply locally");
@@ -611,27 +609,31 @@ public final class DesktopApp {
         long id = number(claim, "id");
         JDialog dialog = new JDialog(frame, "Private claim #" + id, false);
         JPanel panel = padded(new BorderLayout(12, 12));
-        JTextArea details = readOnly("CLAIM #" + id + "   •   " + text(claim, "status") + "\n\nReport: " + text(claim, "reportTitle") + " (#" + text(claim, "reportId") + ")\nClaimant: " + text(claim, "claimantName") + "\nSubmitted: " + text(claim, "createdAt") + "\n\nPRIVATE EVIDENCE\n" + text(claim, "evidence") + "\n\nMESSAGE\n" + text(claim, "message"));
+        JTextArea details = readOnly("CLAIM #" + id + "   •   " + claimStatusLabel(text(claim, "status")) + "\n\nReport: " + text(claim, "reportTitle") + " (#" + text(claim, "reportId") + ")\nReport status: " + reportStatusLabel(text(claim, "reportStatus")) + "\nClaimant: " + text(claim, "claimantName") + "\nSubmitted: " + text(claim, "createdAt") + "\n\nPRIVATE EVIDENCE\n" + text(claim, "evidence") + "\n\nMESSAGE\n" + text(claim, "message"));
         panel.add(new JScrollPane(details), BorderLayout.CENTER);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        JPanel actions = new JPanel(new GridLayout(0, 2, 8, 8));
         JButton report = new JButton("Open report");
         report.addActionListener(e -> loadDetail(number(claim, "reportId"))); actions.add(report);
-        boolean canDecide = (isAdmin() || number(claim, "reportOwnerId") == number(user, "id")) && number(claim, "claimantId") != number(user, "id") && "PENDING".equals(text(claim, "status"));
+        boolean canDecide = canDecideClaim(claim, number(user, "id"), isAdmin());
         if (canDecide) {
             JButton approve = primary("Approve claim"); JButton reject = new JButton("Reject claim");
-            approve.addActionListener(e -> decideClaim(id, "APPROVED", dialog, approve));
-            reject.addActionListener(e -> decideClaim(id, "REJECTED", dialog, reject)); actions.add(approve); actions.add(reject);
+            approve.addActionListener(e -> decideClaim(id, "APPROVED", dialog));
+            reject.addActionListener(e -> decideClaim(id, "REJECTED", dialog)); actions.add(approve); actions.add(reject);
+        }
+        if (canReturn(text(claim, "reportStatus"), number(claim, "reportOwnerId") == number(user, "id"),
+                isAdmin(), number(claim, "claimantId") == number(user, "id") && "APPROVED".equals(text(claim, "status")))) {
+            JButton returned = new JButton("Mark returned / recovered");
+            returned.addActionListener(e -> confirmReturn(number(claim, "reportId"), dialog));
+            actions.add(returned);
         }
         JButton close = new JButton("Close"); close.addActionListener(e -> dialog.dispose()); actions.add(close);
         panel.add(actions, BorderLayout.SOUTH); dialog.setContentPane(panel); dialog.setSize(720, 560); dialog.setLocationRelativeTo(frame); dialog.setVisible(true);
     }
 
-    private void decideClaim(long id, String decision, JDialog dialog, JButton button) {
-        String message = "APPROVED".equals(decision) ? "Approve claim #" + id + "? This resolves the report and rejects other pending claims." : "Reject claim #" + id + "?";
+    private void decideClaim(long id, String decision, JDialog dialog) {
+        String message = "APPROVED".equals(decision) ? "Approve claim #" + id + "? This approves ownership, marks the report Claimed — awaiting handover, and rejects other pending claims. It does not confirm return." : "Reject claim #" + id + "?";
         if (!confirm(message, dialog)) return;
-        request("PATCH", "/api/claims/" + id, statusBody(decision), data -> {
-            dialog.dispose(); claims.refresh(); refreshStats(); notice("Claim decision saved: " + text(data.getAsJsonObject("claim"), "status") + ".");
-        }, button);
+        mutate(dialog, "/api/claims/" + id, statusBody(decision), "Claim decision saved.");
     }
 
     private final class UsersPanel extends JPanel implements Refreshable {
@@ -697,8 +699,39 @@ public final class DesktopApp {
 
     private void refreshLists() {
         refreshStats();
-        Component selected = tabs == null ? null : tabs.getSelectedComponent();
-        if (selected instanceof Refreshable refreshable) refreshable.refresh();
+        if (browse != null) browse.refresh();
+        if (own != null) own.refresh();
+        if (moderation != null) moderation.refresh();
+        if (claims != null) claims.refresh();
+        if (audit != null) audit.refresh();
+    }
+
+    private void confirmReturn(long reportId, JDialog dialog) {
+        if (!confirm("Confirm report #" + reportId + " only if the item has actually been handed over or recovered. " +
+                "Ownership approval alone is not a return. This cannot be reopened and any pending claims will be rejected. Mark returned / recovered?", dialog)) return;
+        mutate(dialog, "/api/reports/" + reportId, statusBody("RETURNED"), "Item marked returned / recovered.");
+    }
+
+    private void mutate(JDialog dialog, String path, JsonObject body, String message) {
+        Runnable reload = this::invalidateDetailsAndRefresh;
+        requestWithConflict("PATCH", path, body, data -> { reload.run(); notice(message); }, reload,
+                dialogButtons(dialog.getContentPane()));
+    }
+
+    private void invalidateDetailsAndRefresh() {
+        detailVersion++;
+        // Other open cards may describe the same report or a competing claim: invalidate all snapshots.
+        for (Window window : frame.getOwnedWindows()) window.dispose();
+        refreshLists();
+    }
+
+    private static JButton[] dialogButtons(Container container) {
+        List<JButton> buttons = new ArrayList<>();
+        for (Component component : container.getComponents()) {
+            if (component instanceof JButton button) buttons.add(button);
+            else if (component instanceof Container child) buttons.addAll(Arrays.asList(dialogButtons(child)));
+        }
+        return buttons.toArray(JButton[]::new);
     }
 
     private void logout() {
@@ -727,6 +760,11 @@ public final class DesktopApp {
 
     /** Starts every network operation on a SwingWorker, with all UI updates confined to done(). */
     private void request(String method, String path, JsonObject body, Consumer<JsonObject> success, JButton... buttons) {
+        requestWithConflict(method, path, body, success, null, buttons);
+    }
+
+    private void requestWithConflict(String method, String path, JsonObject body, Consumer<JsonObject> success,
+                                     Runnable conflict, JButton... buttons) {
         final String endpoint = serverUrl;
         final String sessionToken = token;
         final int version = sessionVersion;
@@ -746,7 +784,10 @@ public final class DesktopApp {
                     Throwable cause = ex.getCause();
                     if (cause instanceof ApiException api && api.status == 401 && sessionToken != null) {
                         clearSession("Your session expired or was revoked. Sign in again.");
-                    } else problem(errorMessage(cause));
+                    } else {
+                        if (cause instanceof ApiException api && api.status == 409 && conflict != null) conflict.run();
+                        problem(errorMessage(cause));
+                    }
                 } catch (RuntimeException ex) {
                     problem("The server returned an unexpected response. Refresh and try again.");
                 }
@@ -800,6 +841,51 @@ public final class DesktopApp {
     private static boolean confirm(String message, Component parent) {
         JTextArea text = readOnly(message); text.setColumns(48);
         return JOptionPane.showConfirmDialog(parent, text, "Confirm action", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.OK_OPTION;
+    }
+    static String reportStatusLabel(String status) {
+        return switch (status) {
+            case "PENDING" -> "Pending review";
+            case "OPEN" -> "Open";
+            case "CLAIMED" -> "Claimed — awaiting handover";
+            case "RETURNED" -> "Returned / recovered";
+            case "RESOLVED" -> "Resolved — legacy record (handover not confirmed)";
+            case "REJECTED" -> "Rejected";
+            case "" -> "Unknown (refresh required)";
+            default -> status;
+        };
+    }
+    static String claimStatusLabel(String status) {
+        return switch (status) {
+            case "PENDING" -> "Awaiting decision";
+            case "APPROVED" -> "Ownership approved / claimed";
+            case "REJECTED" -> "Rejected";
+            default -> status;
+        };
+    }
+    static String[] reportStatusOptions(boolean privateStatuses) {
+        return privateStatuses ? new String[]{"All statuses", "PENDING", "OPEN", "CLAIMED", "RETURNED", "RESOLVED", "REJECTED"}
+                : new String[]{"OPEN", "CLAIMED", "RETURNED", "RESOLVED"};
+    }
+    private static ListCellRenderer<? super String> statusRenderer(boolean claim) {
+        return new DefaultListCellRenderer() {
+            @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
+                JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
+                label.putClientProperty("html.disable", Boolean.TRUE);
+                label.setText(claim ? claimStatusLabel(String.valueOf(value)) : reportStatusLabel(String.valueOf(value)));
+                return label;
+            }
+        };
+    }
+    static boolean canReturn(String reportStatus, boolean owner, boolean admin, boolean approvedClaimant) {
+        return (owner || admin) && ("PENDING".equals(reportStatus) || "OPEN".equals(reportStatus) || "CLAIMED".equals(reportStatus))
+                || approvedClaimant && "CLAIMED".equals(reportStatus);
+    }
+    static boolean canDecideClaim(JsonObject claim, long actorId, boolean admin) {
+        return (admin || number(claim, "reportOwnerId") == actorId) && number(claim, "claimantId") != actorId
+                && "PENDING".equals(text(claim, "status")) && "OPEN".equals(text(claim, "reportStatus"));
+    }
+    static boolean claimMatchesStatus(JsonObject claim, String status) {
+        return "All statuses".equals(status) || status.equals(text(claim, "status"));
     }
     private static JsonObject statusBody(String status) { JsonObject body = new JsonObject(); body.addProperty("status", status); return body; }
     private static String selected(JComboBox<String> combo) { return String.valueOf(combo.getSelectedItem()); }
