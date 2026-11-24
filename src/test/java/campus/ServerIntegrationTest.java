@@ -287,13 +287,26 @@ class ServerIntegrationTest {
             assertEquals("RETURNED",reportStatus(report));
         }
     }
-    @Test void pendingReviewSelfRecoverySupportsOwnerAndAdminButNotOthers() throws Exception {
+    @Test void pendingRecoveryCannotBypassModerationAndPublishedReportsCanBeRecovered() throws Exception {
         for(String actor:List.of(alice,admin)) {
             long report=create(alice,"LOST","Recovered before review");
             assertEquals(403,call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED")).status);
+            // Neither owner nor admin may make unreviewed text public through either write alias.
+            for(String privileged:List.of(alice,admin)) for(String requested:List.of("RETURNED","RESOLVED"))
+                assertEquals(409,call("PATCH","/api/reports/"+report,privileged,Map.of("status",requested)).status);
+            assertEquals("PENDING",reportStatus(report));
+            assertEquals(1,call("GET","/api/stats",alice,null).json.get("pending").getAsInt());
+            assertEquals(403,call("GET","/api/reports/"+report,bob,null).status);
+            for(String query:List.of("","?status=","?status=all","?status=RETURNED")) {
+                Reply browse=call("GET","/api/reports"+query,bob,null);assertEquals(200,browse.status);
+                for(JsonElement item:browse.json.getAsJsonArray("reports"))
+                    assertNotEquals(report,item.getAsJsonObject().get("id").getAsLong());
+            }
+            // Publication must happen through moderation before owner/admin self-recovery.
+            moderate(report,"OPEN");assertEquals("OPEN",reportStatus(report));
             assertEquals(200,call("PATCH","/api/reports/"+report,actor,Map.of("status","RETURNED")).status);
             assertEquals("RETURNED",reportStatus(report));
-            assertEquals(409,call("PATCH","/api/admin/reports/"+report,admin,Map.of("status","OPEN")).status);
+            assertEquals(200,call("GET","/api/reports/"+report,bob,null).status);
         }
         long rejected=create(alice,"LOST","Rejected report");moderate(rejected,"REJECTED");
         assertEquals(409,call("PATCH","/api/reports/"+rejected,alice,Map.of("status","RETURNED")).status);
