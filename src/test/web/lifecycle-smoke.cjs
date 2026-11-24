@@ -24,10 +24,11 @@ run("state.user.role='ADMIN'");
 html=card({...c,status:'PENDING',reportStatus:'OPEN'});assert.ok(!html.includes('claim-approve'));assert.ok(!html.includes('claim-reject'));assert.match(html,/cannot decide your own claim/);
 html=card({...c,claimantId:3,status:'PENDING',reportStatus:'OPEN'});assert.match(html,/claim-approve/);assert.match(html,/Approve ownership/);assert.ok(!card({...c,claimantId:3,status:'PENDING',reportStatus:'CLAIMED'}).includes('claim-approve'));
 run("state.user={id:1,name:'Owner',role:'USER'}");assert.match(card({...c,status:'PENDING',reportStatus:'OPEN'}),/data-action="return"/);
+for(const role of ['USER','ADMIN']){run("state.user={id:1,name:'Owner',role:'"+role+"'}");assert.ok(!card({...c,status:'PENDING',reportStatus:'PENDING'}).includes('data-action="return"'));}
 run("state.user={id:2,name:'Admin',role:'ADMIN'}");
 detailReport={id:20,ownerId:1,status:'OPEN',kind:'FOUND',title:'Keys',description:'A detailed description',category:'Keys',location:'Library',ownerName:'Owner'};
 await run('detail(20)');assert.match(node('#detailContent').innerHTML,/id="claimForm"/);assert.match(node('#detailContent').innerHTML,/data-action="return"/);
-run('state.user.id=1');detailReport.status='PENDING';await run('detail(20)');assert.match(node('#detailContent').innerHTML,/recovered the item yourself/);assert.match(node('#detailContent').innerHTML,/data-action="return"/);assert.ok(!node('#detailContent').innerHTML.includes('id="claimForm"'));
+run('state.user.id=1');detailReport.status='PENDING';await run('detail(20)');assert.match(node('#detailContent').innerHTML,/await administrator publication/);assert.ok(!node('#detailContent').innerHTML.includes('data-action="return"'));assert.match(node('#detailContent').innerHTML,/data-action="moderate-open"/);assert.ok(!node('#detailContent').innerHTML.includes('id="claimForm"'));
 for(const status of ['RETURNED','RESOLVED','REJECTED']){detailReport.status=status;await run('detail(20)');assert.ok(!node('#detailContent').innerHTML.includes('data-action="return"'));}
 run("state.view='browse';state.status='CLAIMED';state.offset=12");await run('loadView()');assert.ok(requests.some(x=>x.url.includes('status=CLAIMED')&&x.url.includes('offset=12')));assert.match(node('#view').innerHTML,/Legacy|legacy/);assert.match(node('#view').innerHTML,/Returned/);
 await listeners.change({target:{id:'statusFilter',value:'RETURNED'}});assert.equal(run('state.offset'),0);
