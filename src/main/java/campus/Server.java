@@ -294,7 +294,7 @@ public final class Server implements AutoCloseable {
             if(!canReturn)
                 canReturn=count(c,"SELECT COUNT(*) FROM claims WHERE report_id=? AND claimant_id=? AND status='APPROVED'",id,me.id())>0;
             if(!canReturn) throw error(403,"Only the report owner, administrator or approved claimant can confirm return");
-            if(!Set.of("PENDING","OPEN","CLAIMED").contains(status)) throw error(409,"Report cannot be returned from its current status");
+            if(!Set.of("OPEN","CLAIMED").contains(status)) throw error(409,"Only published open or claimed reports can be returned");
             if(!ownerOrAdmin && !status.equals("CLAIMED")) throw error(403,"Approved claimants can confirm claimed handovers only");
             update(c,"UPDATE reports SET status='RETURNED',updated_at=? WHERE id=?",Instant.now().toString(),id);
             update(c,"UPDATE claims SET status='REJECTED' WHERE report_id=? AND status='PENDING'",id);
