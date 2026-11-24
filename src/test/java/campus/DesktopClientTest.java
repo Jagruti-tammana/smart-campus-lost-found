@@ -61,11 +61,11 @@ class DesktopClientTest {
         fixture.createContext("/api/reports/42", request -> {
             String contentType = request.getRequestHeaders().getFirst("Content-Type");
             String body = new String(request.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            boolean valid = "PATCH".equals(request.getRequestMethod()) && "{\"status\":\"RESOLVED\"}".equals(body)
+            boolean valid = "PATCH".equals(request.getRequestMethod()) && "{\"status\":\"RETURNED\"}".equals(body)
                     && "application/json; charset=utf-8".equals(contentType);
             respond(request, valid ? 200 : 400, valid ? "{\"ok\":true}" : "{\"error\":\"Wrong request\"}");
         });
-        assertTrue(exchange("PATCH", "/api/reports/42", "{\"status\":\"RESOLVED\"}").get("ok").getAsBoolean());
+        assertTrue(exchange("PATCH", "/api/reports/42", "{\"status\":\"RETURNED\"}").get("ok").getAsBoolean());
     }
 
     @Test
@@ -142,6 +142,98 @@ class DesktopClientTest {
             filter(table, "");
             assertEquals(2, table.getRowCount());
         });
+    }
+
+    @Test
+    void contextSpecificLabelsDoNotConflateApprovalAndHandover() {
+        assertEquals("Pending review", DesktopApp.reportStatusLabel("PENDING"));
+        assertEquals("Awaiting decision", DesktopApp.claimStatusLabel("PENDING"));
+        assertEquals("Ownership approved / claimed", DesktopApp.claimStatusLabel("APPROVED"));
+        assertEquals("Claimed — awaiting handover", DesktopApp.reportStatusLabel("CLAIMED"));
+        assertEquals("Returned / recovered", DesktopApp.reportStatusLabel("RETURNED"));
+        assertTrue(DesktopApp.reportStatusLabel("RESOLVED").contains("handover not confirmed"));
+        assertTrue(DesktopApp.reportStatusLabel("").contains("refresh required"));
+    }
+
+    @Test
+    void reportFiltersIncludeLifecycleAndKeepPrivateStatusesOutOfBrowse() {
+        assertArrayEquals(new String[]{"OPEN", "CLAIMED", "RETURNED", "RESOLVED"}, DesktopApp.reportStatusOptions(false));
+        assertArrayEquals(new String[]{"All statuses", "PENDING", "OPEN", "CLAIMED", "RETURNED", "RESOLVED", "REJECTED"},
+                DesktopApp.reportStatusOptions(true));
+    }
+
+    @Test
+    void returnEligibilityRequiresOwnerAdminOrApprovedClaimantInCorrectState() {
+        for (String status : new String[]{"OPEN", "CLAIMED"}) {
+            assertTrue(DesktopApp.canReturn(status, true, false, false));
+            assertTrue(DesktopApp.canReturn(status, false, true, false));
+            assertFalse(DesktopApp.canReturn(status, false, false, false));
+        }
+        assertTrue(DesktopApp.canReturn("CLAIMED", false, false, true));
+        for (String status : new String[]{"PENDING", "OPEN", "RETURNED", "RESOLVED", "REJECTED", ""}) {
+            assertFalse(DesktopApp.canReturn(status, false, false, true));
+        }
+        for (String status : new String[]{"RETURNED", "RESOLVED", "REJECTED", ""}) {
+            assertFalse(DesktopApp.canReturn(status, true, true, true));
+        }
+    }
+
+    @Test
+    void pendingReportCannotReturnForAnyActorToPreventModerationBypass() {
+        for (boolean owner : new boolean[]{false, true}) {
+            for (boolean admin : new boolean[]{false, true}) {
+                for (boolean approvedClaimant : new boolean[]{false, true}) {
+                    assertFalse(DesktopApp.canReturn("PENDING", owner, admin, approvedClaimant),
+                            "Pending review must complete moderation before return/recovery is available");
+                }
+            }
+        }
+    }
+
+    @Test
+    void claimDecisionsRequireOpenReportAndNeverAllowSelfApproval() {
+        JsonObject claim = claim("PENDING", "OPEN");
+        assertTrue(DesktopApp.canDecideClaim(claim, 10, false));
+        assertTrue(DesktopApp.canDecideClaim(claim, 30, true));
+        assertFalse(DesktopApp.canDecideClaim(claim, 30, false));
+        assertFalse(DesktopApp.canDecideClaim(claim, 20, false));
+        assertFalse(DesktopApp.canDecideClaim(claim, 20, true), "Admins must not approve their own claim");
+        for (String status : new String[]{"PENDING", "CLAIMED", "RETURNED", "RESOLVED", "REJECTED", ""}) {
+            claim.addProperty("reportStatus", status);
+            assertFalse(DesktopApp.canDecideClaim(claim, 10, true));
+        }
+        claim.addProperty("reportStatus", "OPEN");
+        for (String status : new String[]{"APPROVED", "REJECTED"}) {
+            claim.addProperty("status", status);
+            assertFalse(DesktopApp.canDecideClaim(claim, 10, true));
+        }
+    }
+
+    @Test
+    void claimStatusFilterUsesClaimNotParentReportOrDisplayLabel() {
+        JsonObject claim = claim("APPROVED", "RETURNED");
+        assertTrue(DesktopApp.claimMatchesStatus(claim, "All statuses"));
+        assertTrue(DesktopApp.claimMatchesStatus(claim, "APPROVED"));
+        assertFalse(DesktopApp.claimMatchesStatus(claim, "RETURNED"));
+        assertFalse(DesktopApp.claimMatchesStatus(claim, "Ownership approved / claimed"));
+        assertFalse(DesktopApp.claimMatchesStatus(claim, "PENDING"));
+    }
+
+    @Test
+    void overviewRetainsExistingStatsAndAddsSeparateLifecycleCounts() throws Exception {
+        var field = DesktopApp.class.getDeclaredField("STAT_KEYS");
+        field.setAccessible(true);
+        assertArrayEquals(new String[]{"open", "claimed", "returned", "legacyResolved", "resolved", "myReports", "myClaims", "pending"},
+                (String[]) field.get(null));
+    }
+
+    private static JsonObject claim(String status, String reportStatus) {
+        JsonObject claim = new JsonObject();
+        claim.addProperty("status", status);
+        claim.addProperty("reportStatus", reportStatus);
+        claim.addProperty("reportOwnerId", 10);
+        claim.addProperty("claimantId", 20);
+        return claim;
     }
 
     // Reflection keeps production helpers private. Centralize signatures here so a refactor has one repair point.

@@ -54,7 +54,7 @@ public final class Server implements AutoCloseable {
     private static final Gson JSON=new GsonBuilder().disableHtmlEscaping().create();
     private static final Set<String> CATEGORIES=Set.of("Electronics","ID Cards","Books","Keys","Bags","Wallets","Clothing","Other");
     private static final String REPORT_SELECT="SELECT r.*,u.name AS owner_name FROM reports r JOIN users u ON u.id=r.owner_id";
-    private static final String CLAIM_SELECT="SELECT c.*,r.title AS report_title,r.owner_id AS report_owner_id,u.name AS claimant_name FROM claims c JOIN reports r ON r.id=c.report_id JOIN users u ON u.id=c.claimant_id";
+    private static final String CLAIM_SELECT="SELECT c.*,r.title AS report_title,r.status AS report_status,r.owner_id AS report_owner_id,u.name AS claimant_name FROM claims c JOIN reports r ON r.id=c.report_id JOIN users u ON u.id=c.claimant_id";
     private static final long SESSION_MILLIS=Duration.ofDays(7).toMillis();
     private final Security.RateLimiter rateLimiter=new Security.RateLimiter();
     private final Config config;
@@ -162,7 +162,9 @@ public final class Server implements AutoCloseable {
         }
         if(path.matches("/api/claims/[1-9][0-9]*") && method(x,"PATCH")) { decideClaim(x,c,me,id(path.substring(path.lastIndexOf('/')+1))); return; }
         if(path.equals("/api/stats") && method(x,"GET")) {
-            send(x,200,map("open",count(c,"SELECT COUNT(*) FROM reports WHERE status='OPEN'"),"resolved",count(c,"SELECT COUNT(*) FROM reports WHERE status='RESOLVED'"),
+            send(x,200,map("open",count(c,"SELECT COUNT(*) FROM reports WHERE status='OPEN'"),"claimed",count(c,"SELECT COUNT(*) FROM reports WHERE status='CLAIMED'"),
+                "returned",count(c,"SELECT COUNT(*) FROM reports WHERE status='RETURNED'"),"legacyResolved",count(c,"SELECT COUNT(*) FROM reports WHERE status='RESOLVED'"),
+                "resolved",count(c,"SELECT COUNT(*) FROM reports WHERE status IN ('RETURNED','RESOLVED')"),
                 "myReports",count(c,"SELECT COUNT(*) FROM reports WHERE owner_id=?",me.id()),"myClaims",count(c,"SELECT COUNT(*) FROM claims WHERE claimant_id=?",me.id()),
                 "pending",me.admin()?count(c,"SELECT COUNT(*) FROM reports WHERE status='PENDING'"):count(c,"SELECT COUNT(*) FROM reports WHERE status='PENDING' AND owner_id=?",me.id()))); return;
         }
@@ -242,9 +244,12 @@ public final class Server implements AutoCloseable {
         if(!admin && mine.equals("true")) { where.append(" AND r.owner_id=?"); args.add(me.id()); }
         String status=q.getOrDefault("status","");
         if(status.isBlank()) status=(admin || mine.equals("true"))?"":"OPEN";
+        if(status.equals("all")) status="";
+        // Visibility is independent of the status filter, especially for unfiltered/all requests.
+        if(!me.admin() && !mine.equals("true")) where.append(" AND r.status IN ('OPEN','CLAIMED','RETURNED','RESOLVED')");
         if(!status.isEmpty()) {
-            if(!Set.of("OPEN","RESOLVED","PENDING","REJECTED").contains(status)) throw error(400,"Invalid status");
-            if(!me.admin() && !mine.equals("true") && !Set.of("OPEN","RESOLVED").contains(status)) throw error(403,"Only your own unmoderated reports are visible");
+            if(!Set.of("OPEN","CLAIMED","RETURNED","RESOLVED","PENDING","REJECTED").contains(status)) throw error(400,"Invalid status");
+            if(!me.admin() && !mine.equals("true") && !Set.of("OPEN","CLAIMED","RETURNED","RESOLVED").contains(status)) throw error(403,"Only your own unmoderated reports are visible");
             where.append(" AND r.status=?"); args.add(status);
         }
         for(String key:List.of("category","kind")) if(q.containsKey(key)&&!q.get(key).isBlank()) {
@@ -260,7 +265,7 @@ public final class Server implements AutoCloseable {
         return map("reports",reports,"total",total);
     }
     private static Map<String,Object> reportDto(ResultSet r) throws SQLException { return map("id",r.getLong("id"),"ownerId",r.getLong("owner_id"),"ownerName",r.getString("owner_name"),"kind",r.getString("kind"),"title",r.getString("title"),"description",r.getString("description"),"category",r.getString("category"),"location",r.getString("location"),"eventDate",r.getString("event_date"),"status",r.getString("status"),"createdAt",r.getString("created_at"),"updatedAt",r.getString("updated_at")); }
-    private static Map<String,Object> claimDto(ResultSet r) throws SQLException { return map("id",r.getLong("id"),"reportId",r.getLong("report_id"),"reportTitle",r.getString("report_title"),"reportOwnerId",r.getLong("report_owner_id"),"claimantId",r.getLong("claimant_id"),"claimantName",r.getString("claimant_name"),"evidence",r.getString("evidence"),"message",r.getString("message"),"status",r.getString("status"),"createdAt",r.getString("created_at")); }
+    private static Map<String,Object> claimDto(ResultSet r) throws SQLException { return map("id",r.getLong("id"),"reportId",r.getLong("report_id"),"reportTitle",r.getString("report_title"),"reportStatus",r.getString("report_status"),"reportOwnerId",r.getLong("report_owner_id"),"claimantId",r.getLong("claimant_id"),"claimantName",r.getString("claimant_name"),"evidence",r.getString("evidence"),"message",r.getString("message"),"status",r.getString("status"),"createdAt",r.getString("created_at")); }
     private Map<String,Object> getReport(Connection c,long id) throws SQLException {
         try(PreparedStatement s=prepare(c,REPORT_SELECT+" WHERE r.id=?",id);ResultSet r=s.executeQuery()) { if(!r.next()) throw error(404,"Report not found"); return reportDto(r); }
     }
@@ -268,7 +273,7 @@ public final class Server implements AutoCloseable {
         try(PreparedStatement s=prepare(c,CLAIM_SELECT+" WHERE c.id=?",id);ResultSet r=s.executeQuery()) { if(!r.next()) throw error(404,"Claim not found"); return claimDto(r); }
     }
     private static void owner(Map<String,Object> report,Identity me) { if(!me.admin() && ((Number)report.get("ownerId")).longValue()!=me.id()) throw error(403,"Only the report owner or an administrator can do this"); }
-    private static void visible(Map<String,Object> report,Identity me) { if(!Set.of("OPEN","RESOLVED").contains(report.get("status"))) owner(report,me); }
+    private static void visible(Map<String,Object> report,Identity me) { if(!Set.of("OPEN","CLAIMED","RETURNED","RESOLVED").contains(report.get("status"))) owner(report,me); }
     private static void lockReport(Connection c,long id) throws SQLException {
         try(PreparedStatement s=prepare(c,"SELECT id FROM reports WHERE id=? FOR UPDATE",id);ResultSet r=s.executeQuery()) { if(!r.next()) throw error(404,"Report not found"); }
     }
@@ -280,13 +285,20 @@ public final class Server implements AutoCloseable {
         finally { c.setAutoCommit(true); }
     }
     private void resolve(HttpExchange x,Connection c,Identity me,long id) throws Exception {
-        JsonObject b=body(x); fields(b,"status"); choice(b,"status",Set.of("RESOLVED"));
+        JsonObject b=body(x); fields(b,"status"); choice(b,"status",Set.of("RETURNED","RESOLVED"));
         Map<String,Object> result=transaction(c,()->{
-            lockReport(c,id); Map<String,Object> report=getReport(c,id);owner(report,me);
-            if(!report.get("status").equals("OPEN")) throw error(409,"Only open reports can be resolved");
-            update(c,"UPDATE reports SET status='RESOLVED',updated_at=? WHERE id=?",Instant.now().toString(),id);
+            lockReport(c,id); Map<String,Object> report=getReport(c,id);
+            String status=report.get("status").toString();
+            boolean ownerOrAdmin=me.admin() || ((Number)report.get("ownerId")).longValue()==me.id();
+            boolean canReturn=ownerOrAdmin;
+            if(!canReturn)
+                canReturn=count(c,"SELECT COUNT(*) FROM claims WHERE report_id=? AND claimant_id=? AND status='APPROVED'",id,me.id())>0;
+            if(!canReturn) throw error(403,"Only the report owner, administrator or approved claimant can confirm return");
+            if(!Set.of("OPEN","CLAIMED").contains(status)) throw error(409,"Only published open or claimed reports can be returned");
+            if(!ownerOrAdmin && !status.equals("CLAIMED")) throw error(403,"Approved claimants can confirm claimed handovers only");
+            update(c,"UPDATE reports SET status='RETURNED',updated_at=? WHERE id=?",Instant.now().toString(),id);
             update(c,"UPDATE claims SET status='REJECTED' WHERE report_id=? AND status='PENDING'",id);
-            if(me.admin()) audit(c,me,"REPORT_RESOLVE",id); return getReport(c,id);
+            audit(c,me,"REPORT_RETURNED",id); return getReport(c,id);
         }); send(x,200,map("report",result));
     }
     private List<Map<String,Object>> matches(Connection c,Map<String,Object> source) throws SQLException {
@@ -329,7 +341,7 @@ public final class Server implements AutoCloseable {
             if(!report.get("status").equals("OPEN")) throw error(409,"Report is no longer open");
             update(c,"UPDATE claims SET status=? WHERE id=?",decision,claimId);
             if(decision.equals("APPROVED")) {
-                update(c,"UPDATE reports SET status='RESOLVED',updated_at=? WHERE id=?",Instant.now().toString(),reportId);
+                update(c,"UPDATE reports SET status='CLAIMED',updated_at=? WHERE id=?",Instant.now().toString(),reportId);
                 update(c,"UPDATE claims SET status='REJECTED' WHERE report_id=? AND status='PENDING' AND id<>?",reportId,claimId);
             }
             if(me.admin()) audit(c,me,"CLAIM_"+decision,claimId); return getClaim(c,claimId);

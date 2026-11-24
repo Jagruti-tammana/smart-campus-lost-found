@@ -108,7 +108,7 @@ class ServerIntegrationTest {
         assertEquals(403,call("PATCH","/api/reports/"+open,bob,Map.of("status","RESOLVED")).status);
         assertEquals(403,call("GET","/api/reports/"+open+"/matches",bob,null).status);
     }
-    @Test void privateClaimsCompetitionAndApprovalResolution() throws Exception {
+    @Test void privateClaimsCompetitionAndApprovalAwaitingHandover() throws Exception {
         long report=openReport();
         assertEquals(403,call("POST","/api/reports/"+report+"/claims",alice,Map.of("evidence","Mine","message","")).status);
         long b=claim(report,bob), c=claim(report,carol);
@@ -118,7 +118,7 @@ class ServerIntegrationTest {
         assertEquals(403,call("PATCH","/api/claims/"+b,outsider,Map.of("status","APPROVED")).status);
         assertEquals(403,call("PATCH","/api/claims/"+b,bob,Map.of("status","APPROVED")).status);
         assertEquals(200,call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED")).status);
-        assertEquals("RESOLVED",reportStatus(report));
+        assertEquals("CLAIMED",reportStatus(report));
         assertEquals("REJECTED",claims(carol).get(0).getAsJsonObject().get("status").getAsString());
         assertEquals(409,call("PATCH","/api/claims/"+c,alice,Map.of("status","APPROVED")).status);
         assertEquals(409,call("POST","/api/reports/"+report+"/claims",outsider,Map.of("evidence","Too late","message","")).status);
@@ -132,7 +132,7 @@ class ServerIntegrationTest {
             gate.countDown();List<Integer> statuses=new ArrayList<>(List.of(one.get().status,two.get().status));Collections.sort(statuses);assertEquals(List.of(200,409),statuses);
         }
         long approved=0,rejected=0;for(JsonElement item:claims(alice)) {String status=item.getAsJsonObject().get("status").getAsString();if(status.equals("APPROVED"))approved++;if(status.equals("REJECTED"))rejected++;}
-        assertEquals(1,approved);assertEquals(1,rejected);assertEquals("RESOLVED",reportStatus(report));
+        assertEquals(1,approved);assertEquals(1,rejected);assertEquals("CLAIMED",reportStatus(report));
     }
     @Test void concurrentDuplicateClaimsAreSerialized() throws Exception {
         long report=openReport();try(ExecutorService pool=Executors.newFixedThreadPool(2)) {
@@ -140,10 +140,12 @@ class ServerIntegrationTest {
             Future<Reply> a=pool.submit(action),b=pool.submit(action);List<Integer> statuses=new ArrayList<>(List.of(a.get().status,b.get().status));Collections.sort(statuses);assertEquals(List.of(201,409),statuses);
         }assertEquals(1,claims(bob).size());
     }
-    @Test void rejectionKeepsReportOpenAndManualResolutionRejectsPendingClaims() throws Exception {
+    @Test void rejectionKeepsReportOpenAndManualReturnRejectsPendingClaims() throws Exception {
         long report=openReport(),b=claim(report,bob),c=claim(report,carol);
         assertEquals(200,call("PATCH","/api/claims/"+b,alice,Map.of("status","REJECTED")).status);assertEquals("OPEN",reportStatus(report));
-        assertEquals(200,call("PATCH","/api/reports/"+report,alice,Map.of("status","RESOLVED")).status);
+        assertEquals(403,call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED")).status);
+        assertEquals(200,call("PATCH","/api/reports/"+report,alice,Map.of("status","RETURNED")).status);
+        assertEquals("RETURNED",reportStatus(report));
         assertEquals("REJECTED",claims(carol).get(0).getAsJsonObject().get("status").getAsString());
         assertEquals(409,call("PATCH","/api/claims/"+c,alice,Map.of("status","APPROVED")).status);
     }
@@ -201,8 +203,15 @@ class ServerIntegrationTest {
     @Test void reportClaimsAndSessionsSurviveFileDatabaseServerRestart(@TempDir Path temp) throws Exception {
         server.close();String url="jdbc:h2:file:"+temp.resolve("persistent").toString().replace('\\','/')+";MODE=MySQL;DATABASE_TO_LOWER=TRUE";start(url);
         admin=login("admin@campus.test").token();alice=register("Alice","alice@campus.test").token();bob=register("Bob","bob@campus.test").token();
-        long report=openReport();long claim=claim(report,bob);String saved=bob;server.close();start(url);
-        assertEquals(200,call("GET","/api/auth/me",saved,null).status);assertEquals("OPEN",reportStatus(report));assertEquals(claim,claims(saved).get(0).getAsJsonObject().get("id").getAsLong());
+        long report=openReport();long claim=claim(report,bob);
+        assertEquals(200,call("PATCH","/api/claims/"+claim,alice,Map.of("status","APPROVED")).status);
+        String saved=bob;server.close();start(url);
+        assertEquals(200,call("GET","/api/auth/me",saved,null).status);assertEquals("CLAIMED",reportStatus(report));assertEquals(claim,claims(saved).get(0).getAsJsonObject().get("id").getAsLong());
+        assertEquals("CLAIMED",claims(saved).get(0).getAsJsonObject().get("reportStatus").getAsString());
+        assertEquals(200,call("PATCH","/api/reports/"+report,saved,Map.of("status","RETURNED")).status);
+        server.close();start(url);
+        assertEquals("RETURNED",reportStatus(report));
+        assertEquals("RETURNED",claims(saved).get(0).getAsJsonObject().get("reportStatus").getAsString());
         assertEquals(200,call("GET","/api/admin/audit",admin,null).status);
     }
     @Test void expiredSessionsAreRejected() throws Exception {
@@ -242,5 +251,129 @@ class ServerIntegrationTest {
         Reply last=null;for(int i=0;i<21;i++) last=call("POST","/api/auth/login",null,Map.of("email","unknown@campus.test","password",PASSWORD));
         assertEquals(429,last.status);assertTrue(last.headers.firstValue("Retry-After").isPresent());
         assertEquals(200,call("GET","/api/auth/me",alice,null).status);
+    }
+
+    @Test void approvedClaimantConfirmsHandoverAndCannotDecideOwnClaim() throws Exception {
+        long report=openReport(),b=claim(report,bob),c=claim(report,carol);
+        assertEquals(403,call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED")).status);
+        assertEquals(403,call("PATCH","/api/claims/"+b,bob,Map.of("status","REJECTED")).status);
+        Reply approved=call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED"));
+        assertEquals(200,approved.status);assertEquals("CLAIMED",approved.json.getAsJsonObject("claim").get("reportStatus").getAsString());
+        assertEquals("CLAIMED",reportStatus(report));
+        JsonObject claimant=claims(bob).get(0).getAsJsonObject();
+        assertEquals("APPROVED",claimant.get("status").getAsString());assertEquals("CLAIMED",claimant.get("reportStatus").getAsString());
+        assertEquals(403,call("PATCH","/api/reports/"+report,carol,Map.of("status","RETURNED")).status);
+        assertEquals(409,call("PATCH","/api/claims/"+c,alice,Map.of("status","REJECTED")).status);
+        assertEquals(200,call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED")).status);
+        assertEquals("RETURNED",reportStatus(report));
+        assertEquals("APPROVED",claims(bob).get(0).getAsJsonObject().get("status").getAsString());
+        assertEquals("RETURNED",claims(bob).get(0).getAsJsonObject().get("reportStatus").getAsString());
+        for(String token:List.of(alice,bob,admin)) assertEquals(409,call("PATCH","/api/reports/"+report,token,Map.of("status","RETURNED")).status);
+        assertEquals(409,call("POST","/api/reports/"+report+"/claims",carol,Map.of("evidence","Late","message","")).status);
+        assertEquals(409,call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED")).status);
+        assertEquals(400,call("PATCH","/api/reports/"+report,alice,Map.of("status","OPEN")).status);
+        JsonArray events=call("GET","/api/admin/audit",admin,null).json.getAsJsonArray("events");
+        JsonObject event=events.get(0).getAsJsonObject();assertEquals("REPORT_RETURNED",event.get("action").getAsString());assertEquals(bobId,event.get("actorId").getAsLong());
+        assertEquals(report,event.get("targetId").getAsLong());
+    }
+    @Test void ownerAndAdminMayConfirmClaimedHandover() throws Exception {
+        for(String actor:List.of(alice,admin)) {
+            long recovered=openReport();
+            assertEquals(200,call("PATCH","/api/reports/"+recovered,actor,Map.of("status","RETURNED")).status);
+            assertEquals("RETURNED",reportStatus(recovered));
+            long report=openReport(),b=claim(report,bob);
+            assertEquals(200,call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED")).status);
+            assertEquals(200,call("PATCH","/api/reports/"+report,actor,Map.of("status","RETURNED")).status);
+            assertEquals("RETURNED",reportStatus(report));
+        }
+    }
+    @Test void pendingRecoveryCannotBypassModerationAndPublishedReportsCanBeRecovered() throws Exception {
+        for(String actor:List.of(alice,admin)) {
+            long report=create(alice,"LOST","Recovered before review");
+            assertEquals(403,call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED")).status);
+            // Neither owner nor admin may make unreviewed text public through either write alias.
+            for(String privileged:List.of(alice,admin)) for(String requested:List.of("RETURNED","RESOLVED"))
+                assertEquals(409,call("PATCH","/api/reports/"+report,privileged,Map.of("status",requested)).status);
+            assertEquals("PENDING",reportStatus(report));
+            assertEquals(1,call("GET","/api/stats",alice,null).json.get("pending").getAsInt());
+            assertEquals(403,call("GET","/api/reports/"+report,bob,null).status);
+            for(String query:List.of("","?status=","?status=all","?status=RETURNED")) {
+                Reply browse=call("GET","/api/reports"+query,bob,null);assertEquals(200,browse.status);
+                for(JsonElement item:browse.json.getAsJsonArray("reports"))
+                    assertNotEquals(report,item.getAsJsonObject().get("id").getAsLong());
+            }
+            // Publication must happen through moderation before owner/admin self-recovery.
+            moderate(report,"OPEN");assertEquals("OPEN",reportStatus(report));
+            assertEquals(200,call("PATCH","/api/reports/"+report,actor,Map.of("status","RETURNED")).status);
+            assertEquals("RETURNED",reportStatus(report));
+            assertEquals(200,call("GET","/api/reports/"+report,bob,null).status);
+        }
+        long rejected=create(alice,"LOST","Rejected report");moderate(rejected,"REJECTED");
+        assertEquals(409,call("PATCH","/api/reports/"+rejected,alice,Map.of("status","RETURNED")).status);
+        assertEquals(0,call("GET","/api/stats",alice,null).json.get("pending").getAsInt());
+    }
+    @Test void adminNonownerMayClaimButCannotSelfApproveOrSelfReject() throws Exception {
+        long report=openReport(),a=claim(report,admin);
+        for(String decision:List.of("APPROVED","REJECTED")) assertEquals(403,call("PATCH","/api/claims/"+a,admin,Map.of("status",decision)).status);
+        assertEquals("OPEN",reportStatus(report));
+        assertEquals(200,call("PATCH","/api/claims/"+a,alice,Map.of("status","APPROVED")).status);
+        assertEquals("CLAIMED",reportStatus(report));
+    }
+    @Test void legacyResolvedRowsStayLegacyAndOldWriteAliasCreatesReturned() throws Exception {
+        long legacy=openReport(),alias=openReport();
+        // Fixture only: emulate an existing historical row without changing production data.
+        try(Connection c=server.database().connect();PreparedStatement q=c.prepareStatement("UPDATE reports SET status='RESOLVED' WHERE id=?")) {q.setLong(1,legacy);q.executeUpdate();}
+        JsonObject before=call("GET","/api/reports/"+legacy,bob,null).json.getAsJsonObject("report");assertEquals("RESOLVED",before.get("status").getAsString());
+        assertEquals(200,call("PATCH","/api/reports/"+alias,alice,Map.of("status","RESOLVED")).status);
+        assertEquals("RETURNED",reportStatus(alias));
+        assertEquals(409,call("PATCH","/api/reports/"+legacy,alice,Map.of("status","RETURNED")).status);
+        assertEquals(409,call("PATCH","/api/reports/"+alias,alice,Map.of("status","RESOLVED")).status);
+        assertEquals(before,call("GET","/api/reports/"+legacy,alice,null).json.getAsJsonObject("report"));
+        JsonObject stats=call("GET","/api/stats",bob,null).json;
+        assertEquals(1,stats.get("returned").getAsInt());assertEquals(1,stats.get("legacyResolved").getAsInt());assertEquals(2,stats.get("resolved").getAsInt());assertEquals(0,stats.get("claimed").getAsInt());
+        assertEquals(1,call("GET","/api/reports?status=RESOLVED",bob,null).json.get("total").getAsInt());
+    }
+    @Test void statusFiltersExposePublicLifecycleWithoutPrivateReportsOrEvidence() throws Exception {
+        long open=openReport(),claimed=openReport(),returned=openReport(),pending=create(alice,"LOST","Private pending"),rejected=create(alice,"FOUND","Private rejected");
+        moderate(rejected,"REJECTED");long b=claim(claimed,bob);
+        assertEquals(200,call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED")).status);
+        assertEquals(200,call("PATCH","/api/reports/"+returned,alice,Map.of("status","RETURNED")).status);
+        for(String status:List.of("OPEN","CLAIMED","RETURNED")) {
+            Reply list=call("GET","/api/reports?status="+status,carol,null);assertEquals(200,list.status);assertEquals(1,list.json.get("total").getAsInt());
+            assertFalse(list.json.toString().contains("evidence"));assertFalse(list.json.toString().contains("Unique identifying"));
+        }
+        for(String query:List.of("","?status=")) assertEquals(1,call("GET","/api/reports"+query,carol,null).json.get("total").getAsInt());
+        assertEquals(3,call("GET","/api/reports?status=all",carol,null).json.get("total").getAsInt());
+        assertEquals(0,call("GET","/api/reports?mine=true&status=all",carol,null).json.get("total").getAsInt());
+        assertEquals(5,call("GET","/api/reports?mine=true&status=all",alice,null).json.get("total").getAsInt());
+        assertEquals(5,call("GET","/api/admin/reports?status=all",admin,null).json.get("total").getAsInt());
+        assertEquals(1,call("GET","/api/admin/reports?status=CLAIMED",admin,null).json.get("total").getAsInt());
+        assertEquals(1,call("GET","/api/stats",alice,null).json.get("claimed").getAsInt());
+        assertEquals(0,claims(carol).size());
+        for(long id:List.of(claimed,returned)) assertEquals(200,call("GET","/api/reports/"+id,carol,null).status);
+        for(long id:List.of(pending,rejected)) assertEquals(403,call("GET","/api/reports/"+id,carol,null).status);
+    }
+    @Test void concurrentReturnConfirmationsProduceOneCompletionAndOneAudit() throws Exception {
+        long report=openReport(),b=claim(report,bob);assertEquals(200,call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED")).status);
+        try(ExecutorService pool=Executors.newFixedThreadPool(2)) {
+            CountDownLatch gate=new CountDownLatch(1);
+            Future<Reply> one=pool.submit(()->{gate.await();return call("PATCH","/api/reports/"+report,alice,Map.of("status","RETURNED"));});
+            Future<Reply> two=pool.submit(()->{gate.await();return call("PATCH","/api/reports/"+report,bob,Map.of("status","RETURNED"));});
+            gate.countDown();List<Integer> results=new ArrayList<>(List.of(one.get().status,two.get().status));Collections.sort(results);assertEquals(List.of(200,409),results);
+        }
+        assertEquals("RETURNED",reportStatus(report));int completions=0;
+        for(JsonElement e:call("GET","/api/admin/audit",admin,null).json.getAsJsonArray("events")) if(e.getAsJsonObject().get("action").getAsString().equals("REPORT_RETURNED")) completions++;
+        assertEquals(1,completions);
+    }
+    @Test void concurrentApprovalAndManualRecoveryRemainConsistent() throws Exception {
+        long report=openReport(),b=claim(report,bob),c=claim(report,carol);
+        try(ExecutorService pool=Executors.newFixedThreadPool(2)) {
+            CountDownLatch gate=new CountDownLatch(1);
+            Future<Reply> approve=pool.submit(()->{gate.await();return call("PATCH","/api/claims/"+b,alice,Map.of("status","APPROVED"));});
+            Future<Reply> recover=pool.submit(()->{gate.await();return call("PATCH","/api/reports/"+report,alice,Map.of("status","RETURNED"));});
+            gate.countDown();int approval=approve.get().status;assertTrue(approval==200 || approval==409);assertEquals(200,recover.get().status);
+        }
+        assertEquals("RETURNED",reportStatus(report));
+        for(JsonElement e:claims(alice)) {JsonObject cl=e.getAsJsonObject();assertNotEquals("PENDING",cl.get("status").getAsString());assertEquals("RETURNED",cl.get("reportStatus").getAsString());}
     }
 }
