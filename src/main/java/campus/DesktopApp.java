@@ -877,7 +877,7 @@ public final class DesktopApp {
         };
     }
     static boolean canReturn(String reportStatus, boolean owner, boolean admin, boolean approvedClaimant) {
-        return (owner || admin) && ("PENDING".equals(reportStatus) || "OPEN".equals(reportStatus) || "CLAIMED".equals(reportStatus))
+        return (owner || admin) && ("OPEN".equals(reportStatus) || "CLAIMED".equals(reportStatus))
                 || approvedClaimant && "CLAIMED".equals(reportStatus);
     }
     static boolean canDecideClaim(JsonObject claim, long actorId, boolean admin) {
