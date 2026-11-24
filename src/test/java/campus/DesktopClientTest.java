@@ -164,7 +164,7 @@ class DesktopClientTest {
 
     @Test
     void returnEligibilityRequiresOwnerAdminOrApprovedClaimantInCorrectState() {
-        for (String status : new String[]{"PENDING", "OPEN", "CLAIMED"}) {
+        for (String status : new String[]{"OPEN", "CLAIMED"}) {
             assertTrue(DesktopApp.canReturn(status, true, false, false));
             assertTrue(DesktopApp.canReturn(status, false, true, false));
             assertFalse(DesktopApp.canReturn(status, false, false, false));
@@ -175,6 +175,18 @@ class DesktopClientTest {
         }
         for (String status : new String[]{"RETURNED", "RESOLVED", "REJECTED", ""}) {
             assertFalse(DesktopApp.canReturn(status, true, true, true));
+        }
+    }
+
+    @Test
+    void pendingReportCannotReturnForAnyActorToPreventModerationBypass() {
+        for (boolean owner : new boolean[]{false, true}) {
+            for (boolean admin : new boolean[]{false, true}) {
+                for (boolean approvedClaimant : new boolean[]{false, true}) {
+                    assertFalse(DesktopApp.canReturn("PENDING", owner, admin, approvedClaimant),
+                            "Pending review must complete moderation before return/recovery is available");
+                }
+            }
         }
     }
 
