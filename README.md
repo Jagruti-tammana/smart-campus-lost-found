@@ -5,7 +5,11 @@ Advanced Java Programming (CSE 213), SRM University–AP, academic year 2026–2
 
 This project implements the supplied lost-and-found proposal as a Java backend with two clients: a Swing desktop application for the course submission and a responsive browser interface. Both clients use the same HTTP API and database. Campus users can register, report lost or found items, search reviewed reports, and submit private claim evidence. Report owners and administrators can review claims; administrators moderate reports and manage account access.
 
-The live-service URL and verification results will be added after deployment. Do not treat a local preview as a hosted multi-user system.
+Live demo (free-plan service may sleep when inactive): https://smart-campus-lost-found-3o05.onrender.com/
+
+Source repository: https://github.com/Jagruti-tammana/smart-campus-lost-found
+
+The baseline deployment is commit `da5c56cc9619acf0bde1c9152ea7074607632617`. The claimed/returned lifecycle enhancement is being validated on an isolated branch and has not been deployed.
 
 ## Architecture
 
@@ -21,11 +25,11 @@ The Java service serves the web assets too. There is no second web build pipelin
 
 - Registration and login with salted PBKDF2 password hashes, expiring database-backed sessions, and an authentication rate limit.
 - Lost/found report submission with category, location, date, description, and validation.
-- Review-before-publication moderation with pending, open, rejected, and resolved states.
+- Review-before-publication moderation with pending review, open, claimed (ownership approved; handover pending), returned/recovered, rejected, and explicitly legacy resolved states.
 - Search and category/type filters, paginated browsing, personal reports, and report details.
 - Deterministic possible-match suggestions across opposite lost/found reports. Suggestions are not proof of ownership and are not described as AI.
 - Private ownership evidence and claim requests. Only the claimant, reporter, and administrators may view a claim.
-- Owner/admin claim decisions. Approval resolves the report and rejects competing pending claims within a transaction.
+- Owner/admin claim decisions. Approval marks the claim accepted and report CLAIMED; actual handover must then be confirmed separately as RETURNED. Competing pending claims are rejected transactionally.
 - Administrator report review, account disabling, and an audit trail.
 - Keyboard-accessible web forms, loading/error/empty states, and a responsive layout.
 - Swing client using the same server API instead of exposing database credentials to desktop users.
@@ -92,8 +96,8 @@ For a new MySQL installation, create a dedicated database and a scoped applicati
 3. Account A reports a found item with general details. Keep one distinctive detail private.
 4. The administrator checks the report and publishes it.
 5. Account B finds it by name, category, or location, then submits private verification evidence.
-6. Account A reviews the claim, verifies ownership offline, and approves or rejects it.
-7. Confirm the report is resolved after approval and cannot receive new claims.
+6. Account A reviews the claim and verifies ownership. Approval changes the claim to APPROVED and report to CLAIMED (awaiting handover).
+7. After the item is actually handed over, the owner/admin or approved claimant confirms RETURNED. New claims are closed after approval.
 8. Refresh the web app or open Swing using the same backend URL to see the shared state.
 
 Use synthetic demonstration data, not real student ID numbers or private belongings. A successful UI click is not evidence that an action saved: confirm the resulting report/claim state.
